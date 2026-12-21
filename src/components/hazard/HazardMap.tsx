@@ -759,7 +759,6 @@ const HazardMap = forwardRef<HazardMapHandle, HazardMapProps>(function HazardMap
     ensurePmtilesProtocol();
     map.touchZoomRotate.disableRotation();
     map.keyboard.disableRotation();
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.scrollZoom.setWheelZoomRate(1 / 120);
     map.scrollZoom.setZoomRate(1 / 60);
     map.getCanvas().style.cursor = 'crosshair';
@@ -1537,8 +1536,8 @@ const HazardMap = forwardRef<HazardMapHandle, HazardMapProps>(function HazardMap
         地図をクリックして地点を指定
       </div>
       {overlay !== 'none' && (
-        // 左上のオーバーレイ切替ボタン列(left-3, 幅 w-9+p-1)は地図の下端近くまで伸びるので、
-        // 凡例はその右に置いて重ならないようにする。
+        // 左上の操作ボタン列(MapControls: left-3, 幅 w-9+p-1)は、スマホの低い地図だと凡例の
+        // 高さまで届くので、その右に置いて重ならないようにする。
         <div className="absolute bottom-2 left-16 z-[2] pointer-events-none bg-white/85 dark:bg-gray-800/85 rounded-lg shadow p-2 backdrop-blur-sm w-56">
           <div className="text-[10px] font-medium text-gray-700 dark:text-gray-200 leading-tight">
             {isDisaportalOverlay(overlay) ? DISAPORTAL_LAYERS[overlay].title : LEGEND[overlay].title}
