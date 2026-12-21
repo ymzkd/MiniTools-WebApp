@@ -1,7 +1,8 @@
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { Search, MapPin, TriangleAlert, Snowflake, Wind, Activity, Building2, EyeOff, ExternalLink, Printer, Loader2, CircleDashed, Ruler, Database, Radar, Waves, Mountain } from 'lucide-react';
+import { Search, MapPin, TriangleAlert, ExternalLink, Printer, Loader2 } from 'lucide-react';
 import HazardMap from './HazardMap';
 import type { ZoneOverlay, HazardMapHandle, MapAnnotations } from './HazardMap';
+import MapControls from './MapControls';
 import { ampAtLngLat, vs400DepthAtLngLat } from './valueRaster';
 import { fetchDesign, fetchElevation, geocode, reverseGeocode, snowDepthCm } from './api';
 import { getGeocodingConfig } from './geocoding';
@@ -37,98 +38,6 @@ const AUTHORITY_TYPE_LABEL: Record<AuthorityType, string> = {
   city_limited: '限定特定行政庁',
   special_ward: '特別区',
 };
-
-// 地図上のオーバーレイ切替アイコン。カテゴリごとに1つのアイコンを持ち、同じアイコンを
-// 押すたびに category 内の variant をループで巡回する（例: 積雪アイコン → 積雪深 →
-// 積雪地域区分 → 積雪深 …）。「オフ」だけは独立したボタンとして常に残す。
-type OverlayVariant = Exclude<ZoneOverlay, 'none'>;
-interface OverlayCategory {
-  key: string;
-  Icon: React.ComponentType<{ className?: string }>;
-  label: string; // カテゴリ名（単一 variant のときの既定表示）
-  variants: { val: OverlayVariant; label: string }[];
-}
-const OVERLAY_CATEGORIES: OverlayCategory[] = [
-  { key: 'wind', Icon: Wind, label: '風速区分', variants: [{ val: 'wind', label: '風速区分' }] },
-  {
-    key: 'seismic',
-    Icon: Activity,
-    label: '地震',
-    // 押すたびに 地域係数(告示) → 地盤増幅率(J-SHIS) → Vs350層深さ(J-SHIS) → 震源断層(J-SHIS)
-    // をループ切替。
-    variants: [
-      { val: 'seismic', label: '地震地域係数' },
-      { val: 'amp', label: '地盤増幅率' },
-      { val: 'vs350', label: '工学的基盤深さ' },
-      { val: 'faults', label: '震源断層' },
-    ],
-  },
-  {
-    key: 'snow',
-    Icon: Snowflake,
-    label: '積雪',
-    // 押すたびに 積雪深(連続ラスター) ↔ 積雪地域区分(告示の区分ポリゴン) をループ切替。
-    variants: [
-      { val: 'depth', label: '積雪深マップ' },
-      { val: 'snow_zones', label: '積雪地域区分' },
-    ],
-  },
-  {
-    key: 'urban',
-    Icon: Building2,
-    label: '都市計画区域',
-    variants: [
-      { val: 'urban', label: '都市計画区域' },
-      { val: 'fire_zones', label: '防火・準防火地域' },
-      { val: 'authority', label: '特定行政庁' },
-    ],
-  },
-  {
-    key: 'flood',
-    Icon: Waves,
-    label: '洪水',
-    // 押すたびに 浸水深(計画規模) → 浸水深(想定最大規模) → 家屋倒壊等氾濫想定区域(氾濫流＋河岸侵食を重ねて表示)。
-    // ハザードマップポータルの公開ラスタタイル（disaportal.ts）。
-    variants: [
-      { val: 'flood_l1', label: '浸水深（計画規模）' },
-      { val: 'flood_l2', label: '浸水深（想定最大規模）' },
-      { val: 'flood_kaoku', label: '家屋倒壊等氾濫想定区域' },
-    ],
-  },
-  {
-    key: 'dosha',
-    Icon: Mountain,
-    label: '土砂災害',
-    // 押すたびに 急傾斜地の崩壊(崖) → 土石流 → 地すべり（土砂災害警戒区域）。
-    variants: [
-      { val: 'dosha_kyukei', label: '急傾斜地の崩壊（崖）' },
-      { val: 'dosha_dosekiryu', label: '土石流' },
-      { val: 'dosha_jisuberi', label: '地すべり' },
-    ],
-  },
-  {
-    key: 'boring',
-    Icon: Database,
-    label: 'ボーリング調査データ',
-    // 広域=密度ヒートマップ、ズームイン=個別マーカー。
-    // オーバーレイを使わずマーカーだけ出したいときは下の注記トグル(boringPts)。
-    variants: [{ val: 'boring', label: 'ボーリング調査データ' }],
-  },
-];
-
-// 地点の注記(海率円/海岸線測線/ボーリング地点)の表示トグル。面のオーバーレイと違って
-// 排他ではなく個別に ON/OFF する。表示が重なって煩わしいときに個別に消せるようにするため。
-const ANNOT_TOGGLES: {
-  key: keyof MapAnnotations;
-  Icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  hint: string;
-}[] = [
-  { key: 'seaCircle', Icon: CircleDashed, label: '海率円', hint: '海率を算定する半径の円（積雪荷重）' },
-  { key: 'shoreLine', Icon: Ruler, label: '海岸線測線', hint: '最寄りの海岸線・湖岸線までの測線（風荷重）' },
-  { key: 'boringPts', Icon: MapPin, label: 'ボーリング地点', hint: 'ボーリング調査地点のマーカー（ズームインで表示。クリックで柱状図）' },
-  { key: 'nearbyFaults', Icon: Radar, label: '近隣の震源', hint: 'この地点に想定地震の波形がある断層を強調' },
-];
 
 const ANNOT_STORAGE_KEY = 'hazard.annotations';
 // 既定は海率円だけ。複数を同時に描くと地図が混むので、残りは必要なときに出してもらう。
@@ -545,16 +454,6 @@ const HazardMapApp: React.FC<HazardMapAppProps> = ({ onSuccess, onError }) => {
     [clearBoring, clearFault]
   );
 
-  // カテゴリのアイコンを押したときの切替。未選択なら先頭 variant、選択中なら次の
-  // variant をループで巡回する（末尾でオフにはしない）。オフは別ボタンが担当。
-  const cycleCategory = useCallback((cat: OverlayCategory) => {
-    setOverlay((cur) => {
-      const idx = cat.variants.findIndex((v) => v.val === cur);
-      const next = idx === -1 ? 0 : (idx + 1) % cat.variants.length;
-      return cat.variants[next].val;
-    });
-  }, []);
-
   // 検索：カンマ区切りの「緯度,経度」ならそこへ移動、そうでなければ住所・地名でジオコーディング。
   const handleSearch = useCallback(
     async (e: React.FormEvent) => {
@@ -802,7 +701,7 @@ const HazardMapApp: React.FC<HazardMapAppProps> = ({ onSuccess, onError }) => {
               Hazard Map
             </h2>
             <p className="text-sm text-gray-500 dark:text-gray-400">
-              地図をクリック、または検索ボックスに住所・地名か「緯度,経度」を入力すると、その地点の海率・標高と、建築基準法告示の積雪荷重係数・基準風速・地震地域係数・積雪深、所管する特定行政庁、J-SHISの応答スペクトルを表示します。ボーリング調査地点のマーカー（地図左のトグルで表示）をクリックすると柱状図に、震源断層オーバーレイの断層（想定地震のある活断層）をクリックすると想定地震（アスペリティ配置・破壊開始点・この地点の揺れ）に切り替わります。
+              地図をクリック、または検索ボックスに住所・地名か「緯度,経度」を入力すると、その地点の海率・標高と、建築基準法告示の積雪荷重係数・基準風速・地震地域係数・積雪深、所管する特定行政庁、J-SHISの応答スペクトルを表示します。ボーリング調査地点のマーカー（地図右上の「地点の表示」で表示）をクリックすると柱状図に、震源断層オーバーレイの断層（想定地震のある活断層）をクリックすると想定地震（アスペリティ配置・破壊開始点・この地点の揺れ）に切り替わります。
             </p>
           </div>
           <button
@@ -1131,7 +1030,7 @@ const HazardMapApp: React.FC<HazardMapAppProps> = ({ onSuccess, onError }) => {
             )}
           </div>
 
-          {/* 右: 地図 + オーバーレイ切替アイコン */}
+          {/* 右: 地図 + 操作ボタン */}
           <div className="lg:col-span-2 h-[400px] lg:h-full lg:min-h-0 relative">
             <HazardMap
               ref={mapRef}
@@ -1158,87 +1057,12 @@ const HazardMapApp: React.FC<HazardMapAppProps> = ({ onSuccess, onError }) => {
               nearbyCodes={nearbyCodes}
               hoverArea={hoverArea}
             />
-            <div className="absolute top-3 left-3 z-[2] flex flex-col gap-1 bg-white/85 dark:bg-gray-800/85 rounded-lg shadow p-1 backdrop-blur-sm">
-              {/* オフは独立したボタン（カテゴリのループには含めない） */}
-              <button
-                type="button"
-                title="オフ"
-                aria-label="オフ"
-                onClick={() => setOverlay('none')}
-                className={`inline-flex items-center justify-center w-9 h-9 rounded-md transition-colors ${
-                  overlay === 'none'
-                    ? 'bg-blue-500 text-white'
-                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                }`}
-              >
-                <EyeOff className="w-5 h-5" />
-              </button>
-              {OVERLAY_CATEGORIES.map((cat) => {
-                const activeIdx = cat.variants.findIndex((v) => v.val === overlay);
-                const active = activeIdx !== -1;
-                const multi = cat.variants.length > 1;
-                const curLabel = active ? cat.variants[activeIdx].label : cat.label;
-                const title = multi
-                  ? `${curLabel}（クリックで切替: ${cat.variants.map((v) => v.label).join(' / ')}）`
-                  : cat.label;
-                return (
-                  <button
-                    key={cat.key}
-                    type="button"
-                    title={title}
-                    aria-label={curLabel}
-                    onClick={() => cycleCategory(cat)}
-                    className={`inline-flex flex-col items-center justify-center gap-0.5 w-9 h-9 rounded-md transition-colors ${
-                      active
-                        ? 'bg-blue-500 text-white'
-                        : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                    }`}
-                  >
-                    <cat.Icon className="w-5 h-5" />
-                    {/* 複数 variant のカテゴリは現在位置をドットで示し「押すと切替わる」ことを伝える */}
-                    {multi && (
-                      <span className="flex gap-0.5">
-                        {cat.variants.map((v, i) => (
-                          <span
-                            key={v.val}
-                            className={`block w-1 h-1 rounded-full ${
-                              active && i === activeIdx
-                                ? 'bg-white'
-                                : active
-                                  ? 'bg-white/40'
-                                  : 'bg-gray-400/60'
-                            }`}
-                          />
-                        ))}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-              {/* 区切り線から下は「地点の注記」。上のオーバーレイ(排他選択)と違い個別に ON/OFF する。
-                  区別が付くよう、選択中は塗りつぶしではなくリング表示にしている。 */}
-              <div className="my-0.5 mx-1 border-t border-gray-300 dark:border-gray-600" />
-              {ANNOT_TOGGLES.map(({ key, Icon, label, hint }) => {
-                const on = annotations[key];
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    title={`${label}: ${on ? '表示中' : '非表示'}（${hint}）`}
-                    aria-label={label}
-                    aria-pressed={on}
-                    onClick={() => toggleAnnotation(key)}
-                    className={`inline-flex items-center justify-center w-9 h-9 rounded-md transition-colors ${
-                      on
-                        ? 'text-blue-600 dark:text-blue-300 ring-2 ring-inset ring-blue-500 dark:ring-blue-400'
-                        : 'text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700'
-                    }`}
-                  >
-                    <Icon className="w-5 h-5" />
-                  </button>
-                );
-              })}
-            </div>
+            <MapControls
+              overlay={overlay}
+              onOverlayChange={setOverlay}
+              annotations={annotations}
+              onToggleAnnotation={toggleAnnotation}
+            />
           </div>
         </div>
       </div>
