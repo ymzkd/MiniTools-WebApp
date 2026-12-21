@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Building2, Check, EyeOff, Layers, MapPinned, Waves, Wind } from 'lucide-react';
 import type { ZoneOverlay, MapAnnotations } from './HazardMap';
 
 // 地図の上に重ねる操作ボタン。
 //   左上 … 面のオーバーレイ(排他)。分類ごとに1アイコンで、押すと項目のメニューが横に開く。
 //   右上 … 地点の表示(個別に ON/OFF)。1ボタンに折りたたみ、押すとパネルが開く。
+// 開くのは同時に1つだけで、外を押すと閉じる。左のメニューは項目を選んでも閉じる
+// (右は続けて切り替えられるよう、チェックしても閉じない)。
 // アイコンの名前はホバー/フォーカスで出す。ホバーの無い端末でも分かるよう、メニューの先頭にも出す。
 
 type OverlayItem = { val: Exclude<ZoneOverlay, 'none'>; label: string };
@@ -123,8 +125,26 @@ function menuTop(group: OverlayGroup, index: number): string {
   return `clamp(8px, ${want}px, calc(100% - ${height + 8}px))`;
 }
 
-// スマホ幅では左のメニューと右のパネルが重なるので、同時には開かない。
-const isNarrow = () => window.matchMedia('(max-width: 639px)').matches;
+// 右上のパネルを表す openPanel の値(左のメニューは分類の key)
+const ANNOT_PANEL = 'annotations';
+
+const MAP_CANVAS = '.maplibregl-canvas-container';
+const isOnMap = (t: EventTarget | null) => t instanceof Element && t.closest(MAP_CANVAS) !== null;
+
+// メニューを閉じるために地図を押したときに、地点の指定まで動かさないよう、続くクリックを1回だけ
+// 地図へ届かないようにする。ドラッグ等でクリックが来なければ、次に押した時点で解除する。
+function swallowNextMapClick() {
+  const done = () => {
+    window.removeEventListener('click', onClick, true);
+    window.removeEventListener('pointerdown', done, true);
+  };
+  const onClick = (e: MouseEvent) => {
+    if (isOnMap(e.target)) e.stopPropagation();
+    done();
+  };
+  window.addEventListener('click', onClick, true);
+  window.addEventListener('pointerdown', done, true);
+}
 
 const CARD = 'bg-white dark:bg-gray-800 rounded-lg shadow-lg';
 const ROW =
@@ -176,28 +196,33 @@ interface MapControlsProps {
 }
 
 const MapControls: React.FC<MapControlsProps> = ({ overlay, onOverlayChange, annotations, onToggleAnnotation }) => {
-  const [openGroup, setOpenGroup] = useState<string | null>(null);
-  const [annotOpen, setAnnotOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [openPanel, setOpenPanel] = useState<string | null>(null);
+  const annotOpen = openPanel === ANNOT_PANEL;
 
-  const toggleGroup = (key: string) => {
-    setOpenGroup((cur) => (cur === key ? null : key));
-    if (isNarrow()) setAnnotOpen(false);
-  };
-  const toggleAnnotPanel = () => {
-    setAnnotOpen((v) => !v);
-    if (isNarrow()) setOpenGroup(null);
-  };
-  // 選択中の項目をもう一度押すと消す。スマホでは地図が隠れるので、選んだらメニューを閉じる。
-  const pick = (val: OverlayItem['val']) => {
+  useEffect(() => {
+    if (!openPanel) return;
+    const onDown = (e: PointerEvent) => {
+      if (rootRef.current?.contains(e.target as Node)) return;
+      setOpenPanel(null);
+      if (isOnMap(e.target)) swallowNextMapClick();
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [openPanel]);
+
+  const toggle = (key: string) => setOpenPanel((cur) => (cur === key ? null : key));
+  const pick = (val: ZoneOverlay) => {
+    // 選択中の項目をもう一度押すと消す
     onOverlayChange(overlay === val ? 'none' : val);
-    if (isNarrow()) setOpenGroup(null);
+    setOpenPanel(null);
   };
 
-  const openIndex = OVERLAY_GROUPS.findIndex((g) => g.key === openGroup);
+  const openIndex = OVERLAY_GROUPS.findIndex((g) => g.key === openPanel);
   const menu = openIndex === -1 ? null : OVERLAY_GROUPS[openIndex];
 
   return (
-    <>
+    <div ref={rootRef} className="contents">
       <div className={`absolute left-3 top-3 z-[3] flex flex-col gap-1 p-1 ${CARD}`}>
         <IconButton
           Icon={EyeOff}
@@ -205,7 +230,7 @@ const MapControls: React.FC<MapControlsProps> = ({ overlay, onOverlayChange, ann
           tipSide="right"
           active={overlay === 'none'}
           aria-pressed={overlay === 'none'}
-          onClick={() => onOverlayChange('none')}
+          onClick={() => pick('none')}
         />
         {OVERLAY_GROUPS.map((g) => (
           <IconButton
@@ -214,9 +239,9 @@ const MapControls: React.FC<MapControlsProps> = ({ overlay, onOverlayChange, ann
             label={g.label}
             tipSide="right"
             active={g.sections.some((s) => s.items.some((i) => i.val === overlay))}
-            open={openGroup === g.key}
-            aria-expanded={openGroup === g.key}
-            onClick={() => toggleGroup(g.key)}
+            open={openPanel === g.key}
+            aria-expanded={openPanel === g.key}
+            onClick={() => toggle(g.key)}
           />
         ))}
       </div>
@@ -272,7 +297,7 @@ const MapControls: React.FC<MapControlsProps> = ({ overlay, onOverlayChange, ann
           tipSide="left"
           open={annotOpen}
           aria-expanded={annotOpen}
-          onClick={toggleAnnotPanel}
+          onClick={() => toggle(ANNOT_PANEL)}
         />
       </div>
 
@@ -312,7 +337,7 @@ const MapControls: React.FC<MapControlsProps> = ({ overlay, onOverlayChange, ann
           })}
         </div>
       )}
-    </>
+    </div>
   );
 };
 
